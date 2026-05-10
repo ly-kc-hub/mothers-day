@@ -1,0 +1,702 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>母亲节快乐</title>
+<style>
+  *, *::before, *::after { margin: 0; padding: 0; box-sizing: border-box; }
+
+  body {
+    background: #06061a;
+    overflow: hidden;
+    font-family: 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans SC', sans-serif;
+    height: 100vh; height: 100dvh;
+    width: 100vw; width: 100dvw;
+    -webkit-tap-highlight-color: transparent;
+    user-select: none; -webkit-user-select: none;
+    touch-action: manipulation;
+    cursor: default;
+  }
+
+  canvas { position: fixed; top: 0; left: 0; width: 100%; height: 100%; }
+  #starCanvas { z-index: 1; }
+  #particleCanvas { z-index: 2; }
+
+  #textStage {
+    position: fixed; top: 0; left: 0; width: 100%; height: 100%;
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    z-index: 3; pointer-events: none;
+  }
+
+  #typewriter {
+    text-align: center; color: #f2e4d0;
+    font-size: clamp(26px, 5.5vw, 40px);
+    line-height: 2.2; letter-spacing: 0.18em;
+    text-shadow: 0 0 30px rgba(255, 210, 160, 0.25), 0 0 60px rgba(255, 180, 120, 0.12);
+    min-height: 180px; display: flex; flex-direction: column; align-items: center;
+    transition: opacity 0.8s ease;
+  }
+  #typewriter.fading { opacity: 0; transform: scale(1.02); transition: opacity 0.8s ease, transform 0.8s ease; }
+
+  .tw-line { display: block; min-height: 1.3em; }
+
+  .cursor::after {
+    content: '|'; display: inline-block;
+    animation: blink 0.7s step-end infinite;
+    color: rgba(255, 220, 180, 0.7); margin-left: 2px;
+  }
+  .cursor.done::after { display: none; }
+
+  @keyframes blink { 50% { opacity: 0; } }
+
+  #heartChar {
+    display: inline-block; color: #ff5e8a; font-size: clamp(36px, 8vw, 56px);
+    text-shadow: 0 0 40px rgba(255, 94, 138, 0.7), 0 0 80px rgba(255, 120, 160, 0.35);
+    opacity: 0; transform: scale(0.3);
+  }
+  #heartChar.show {
+    opacity: 1;
+    transition: opacity 0.25s ease, transform 0.5s cubic-bezier(0.34, 1.56, 0.64, 1);
+  }
+  #heartChar.pulse {
+    animation: heartPulse 0.55s ease-in-out 2;
+  }
+  @keyframes heartPulse {
+    0%, 100% { transform: scale(1); }
+    50% { transform: scale(1.4); }
+  }
+
+  #replayHint {
+    position: fixed; bottom: 36px; left: 0; width: 100%; text-align: center;
+    color: rgba(255, 255, 255, 0.25); font-size: 13px; letter-spacing: 0.1em;
+    z-index: 4; pointer-events: none;
+    opacity: 0; transition: opacity 1.2s ease;
+  }
+  #replayHint.visible { opacity: 1; }
+</style>
+</head>
+<body>
+
+<canvas id="starCanvas"></canvas>
+<canvas id="particleCanvas"></canvas>
+
+<div id="textStage">
+  <div id="typewriter">
+    <span class="tw-line" id="line0"></span>
+    <span class="tw-line" id="line1"></span>
+    <span class="tw-line" id="line2"></span>
+    <span id="heartChar">&#10084;&#65039;</span>
+  </div>
+</div>
+
+<div id="replayHint">轻触任意位置 · 再看一次</div>
+
+<script>
+(() => {
+  // ── DOM ────────────────────────────────────
+  const sc = document.getElementById('starCanvas');
+  const pc = document.getElementById('particleCanvas');
+  const sctx = sc.getContext('2d');
+  const pctx = pc.getContext('2d');
+  const typewriter = document.getElementById('typewriter');
+  const lineEls = [document.getElementById('line0'), document.getElementById('line1'), document.getElementById('line2')];
+  const heartEl = document.getElementById('heartChar');
+  const replayHint = document.getElementById('replayHint');
+
+  // ── Config ─────────────────────────────────
+  const LINES = ['妈', '工作辛苦了', '母亲节快乐'];
+  const TYPE_SPEED = 130;
+  const LINE_PAUSE = 750;
+  const AFTER_TEXT_PAUSE = 500;
+  const PULSE_DURATION = 1100;
+  const FADE_DURATION = 700;
+  const CONVERGE_PAUSE = 350;
+  const CONVERGE_DURATION = 3800;
+  const HEART_PARTICLE_COUNT = 300;
+  const FIREFLY_COUNT = 100;
+  const SPARKLE_COUNT = 35;
+  const EMBER_COUNT = 40;
+  const STAR_COUNT = 250;
+  const NEBULA_COUNT = 4;
+  const DUST_COUNT = 50;
+
+  // ── Sizing ─────────────────────────────────
+  let W, H, cx, cy, heartScale, dpr;
+
+  function resize() {
+    dpr = Math.min(window.devicePixelRatio || 1, 2);
+    W = window.innerWidth;
+    H = window.innerHeight;
+    cx = W / 2;
+    cy = H / 2;
+    heartScale = Math.min(W, H) / 68;
+    [sc, pc].forEach(c => { c.width = W * dpr; c.height = H * dpr; c.style.width = W + 'px'; c.style.height = H + 'px'; });
+    sctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    pctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
+  window.addEventListener('resize', resize);
+  resize();
+
+  // ── State machine ──────────────────────────
+  const State = { TYPING: 0, HEART_PULSE: 1, TEXT_FADE: 2, CONVERGE: 3, FIREFLY: 4 };
+  let state = State.TYPING;
+  let stateStart = 0;
+
+  // ── Heart curve ────────────────────────────
+  function heartX(t) { return 16 * Math.pow(Math.sin(t), 3); }
+  function heartY(t) { return -(13 * Math.cos(t) - 5 * Math.cos(2*t) - 2 * Math.cos(3*t) - Math.cos(4*t)); }
+
+  function generateHeartPoints(n) {
+    const pts = [];
+    for (let i = 0; i < n; i++) {
+      const t = (i / n) * Math.PI * 2;
+      pts.push({ x: heartX(t), y: heartY(t) });
+    }
+    return pts;
+  }
+
+  const heartBase = generateHeartPoints(HEART_PARTICLE_COUNT);
+
+  // ── Stars + Nebula + Dust + Shooting stars ──
+  let stars = [], nebulae = [], dustParticles = [], shootingStars = [];
+  let lastShootingSec = 0;
+
+  function initStars() {
+    stars = [];
+    for (let i = 0; i < STAR_COUNT; i++) {
+      const hue = Math.random() < 0.7 ? 220 + Math.random() * 30 : 30 + Math.random() * 20;
+      stars.push({
+        x: Math.random() * W,
+        y: Math.random() * H,
+        r: Math.random() * 2.0 + 0.4,
+        phase: Math.random() * Math.PI * 2,
+        speed: Math.random() * 1.5 + 0.3,
+        baseAlpha: Math.random() * 0.55 + 0.35,
+        twinkleAmp: Math.random() * 0.4,
+        hue,
+      });
+    }
+    nebulae = [];
+    for (let i = 0; i < NEBULA_COUNT; i++) {
+      nebulae.push({
+        x: Math.random() * W,
+        y: Math.random() * H,
+        r: Math.random() * Math.max(W, H) * 0.35 + Math.max(W, H) * 0.15,
+        hue: [260, 290, 320, 340][i],
+        speedX: (Math.random() - 0.5) * 0.08,
+        speedY: (Math.random() - 0.5) * 0.08,
+        baseAlpha: Math.random() * 0.04 + 0.02,
+        phase: Math.random() * Math.PI * 2,
+      });
+    }
+    dustParticles = [];
+    for (let i = 0; i < DUST_COUNT; i++) {
+      dustParticles.push({
+        x: Math.random() * W,
+        y: Math.random() * H,
+        r: Math.random() * 0.8 + 0.2,
+        vx: (Math.random() - 0.5) * 0.3,
+        vy: (Math.random() - 0.5) * 0.3 - 0.1,
+        phase: Math.random() * Math.PI * 2,
+        alphaSpeed: Math.random() * 0.8 + 0.3,
+        baseAlpha: Math.random() * 0.25 + 0.1,
+      });
+    }
+  }
+  initStars();
+
+  function drawStars(sec) {
+    sctx.clearRect(0, 0, W, H);
+
+    // Deep space gradient
+    const grad = sctx.createRadialGradient(cx, cy * 0.9, 0, cx, cy, Math.max(W, H) * 0.75);
+    grad.addColorStop(0, '#1a1240');
+    grad.addColorStop(0.35, '#0f0f2e');
+    grad.addColorStop(0.7, '#08081e');
+    grad.addColorStop(1, '#03030e');
+    sctx.fillStyle = grad;
+    sctx.fillRect(0, 0, W, H);
+
+    // Nebula blobs
+    for (const n of nebulae) {
+      n.x += n.speedX;
+      n.y += n.speedY;
+      if (n.x < -n.r) n.x = W + n.r;
+      if (n.x > W + n.r) n.x = -n.r;
+      if (n.y < -n.r) n.y = H + n.r;
+      if (n.y > H + n.r) n.y = -n.r;
+      const alpha = n.baseAlpha + Math.sin(sec * 0.3 + n.phase) * 0.01;
+      const nebGrad = sctx.createRadialGradient(n.x, n.y, 0, n.x, n.y, n.r);
+      nebGrad.addColorStop(0, `hsla(${n.hue}, 60%, 50%, ${alpha})`);
+      nebGrad.addColorStop(0.5, `hsla(${n.hue}, 50%, 30%, ${alpha * 0.4})`);
+      nebGrad.addColorStop(1, 'transparent');
+      sctx.fillStyle = nebGrad;
+      sctx.fillRect(n.x - n.r, n.y - n.r, n.r * 2, n.r * 2);
+    }
+
+    // Stars
+    for (const s of stars) {
+      const alpha = Math.max(0.05, s.baseAlpha + Math.sin(sec * s.speed + s.phase) * s.twinkleAmp);
+      const hsl = `hsla(${s.hue}, 50%, 80%, ${alpha})`;
+      sctx.beginPath();
+      sctx.arc(s.x, s.y, s.r, 0, Math.PI * 2);
+      sctx.fillStyle = hsl;
+      sctx.fill();
+      if (s.r > 1.2) {
+        sctx.beginPath();
+        sctx.arc(s.x, s.y, s.r * 3, 0, Math.PI * 2);
+        sctx.fillStyle = `hsla(${s.hue}, 40%, 75%, ${alpha * 0.12})`;
+        sctx.fill();
+      }
+    }
+
+    // Ambient dust
+    for (const d of dustParticles) {
+      d.x += d.vx;
+      d.y += d.vy;
+      if (d.x < 0) d.x = W;
+      if (d.x > W) d.x = 0;
+      if (d.y < 0) d.y = H;
+      if (d.y > H) d.y = 0;
+      const alpha = d.baseAlpha + Math.sin(sec * d.alphaSpeed + d.phase) * 0.12;
+      sctx.beginPath();
+      sctx.arc(d.x, d.y, d.r, 0, Math.PI * 2);
+      sctx.fillStyle = `rgba(200,210,240,${Math.max(0.02, alpha)})`;
+      sctx.fill();
+    }
+
+    // Shooting stars
+    for (let i = shootingStars.length - 1; i >= 0; i--) {
+      const ss = shootingStars[i];
+      ss.x += ss.vx;
+      ss.y += ss.vy;
+      ss.life -= 0.016;
+      if (ss.life <= 0) { shootingStars.splice(i, 1); continue; }
+      const alpha = Math.min(1, ss.life * 2);
+      const trailLen = ss.len * alpha;
+      const angle = Math.atan2(ss.vy, ss.vx);
+      const tx = ss.x - Math.cos(angle) * trailLen;
+      const ty = ss.y - Math.sin(angle) * trailLen;
+      const grad = sctx.createLinearGradient(ss.x, ss.y, tx, ty);
+      grad.addColorStop(0, `rgba(255,255,255,${alpha})`);
+      grad.addColorStop(1, 'rgba(255,255,255,0)');
+      sctx.beginPath();
+      sctx.moveTo(ss.x, ss.y);
+      sctx.lineTo(tx, ty);
+      sctx.strokeStyle = grad;
+      sctx.lineWidth = ss.r * alpha;
+      sctx.lineCap = 'round';
+      sctx.stroke();
+      // Head glow
+      sctx.beginPath();
+      sctx.arc(ss.x, ss.y, ss.r * 2 * alpha, 0, Math.PI * 2);
+      sctx.fillStyle = `rgba(255,255,255,${alpha * 0.4})`;
+      sctx.fill();
+    }
+  }
+
+  function spawnShootingStar() {
+    const angle = -Math.PI / 4 + (Math.random() - 0.5) * 0.6; // mostly diagonal
+    const speed = Math.random() * 6 + 5;
+    const startX = Math.random() * W * 1.2 - W * 0.1;
+    const startY = Math.random() * H * 0.4;
+    shootingStars.push({
+      x: startX, y: startY,
+      vx: Math.cos(angle) * speed,
+      vy: Math.sin(angle) * speed,
+      r: Math.random() * 1.2 + 0.6,
+      len: Math.random() * 60 + 40,
+      life: 1,
+    });
+  }
+
+  // ── Particles ──────────────────────────────
+  let particles = [], fireflies = [], burstParticles = [];
+  let sparkles = [], embers = [];
+
+  function initParticles() {
+    particles = [];
+    for (let i = 0; i < HEART_PARTICLE_COUNT; i++) {
+      const hp = heartBase[i];
+      const hx = cx + hp.x * heartScale;
+      const hy = cy + hp.y * heartScale;
+      const sx = Math.random() * W;
+      const sy = Math.random() * H;
+      const hue = 345 + Math.random() * 35;
+      const sat = 80 + Math.random() * 20;
+      const light = 60 + Math.random() * 25;
+      particles.push({
+        sx, sy, hx, hy,
+        x: sx, y: sy,
+        r: Math.random() * 2.2 + 1.0,
+        color: `hsl(${hue}, ${sat}%, ${light}%)`,
+        glowColor: `hsla(${hue}, ${sat}%, ${light}%, 0.4)`,
+      });
+    }
+    fireflies = [];
+    for (let i = 0; i < FIREFLY_COUNT; i++) {
+      const hp = heartBase[Math.floor(Math.random() * HEART_PARTICLE_COUNT)];
+      const bx = cx + hp.x * heartScale;
+      const by = cy + hp.y * heartScale;
+      fireflies.push({
+        bx, by,
+        x: bx + (Math.random() - 0.5) * 40,
+        y: by + (Math.random() - 0.5) * 40,
+        r: Math.random() * 1.4 + 0.6,
+        phase: Math.random() * Math.PI * 2,
+        speedX: Math.random() * 0.8 + 0.3,
+        speedY: Math.random() * 0.8 + 0.3,
+        ampX: Math.random() * 50 + 20,
+        ampY: Math.random() * 50 + 20,
+        alphaPhase: Math.random() * Math.PI * 2,
+        alphaSpeed: Math.random() * 1.2 + 0.4,
+        color: Math.random() < 0.5 ? '255,200,120' : '255,160,130',
+      });
+    }
+    // Heart surface sparkles
+    sparkles = [];
+    for (let i = 0; i < SPARKLE_COUNT; i++) {
+      sparkles.push({
+        idx: Math.floor(Math.random() * HEART_PARTICLE_COUNT),
+        life: 0,
+        maxLife: Math.random() * 1.5 + 0.4,
+        nextAt: Math.random() * 3,
+        r: Math.random() * 1.5 + 0.5,
+      });
+    }
+    // Rising embers from bottom
+    embers = [];
+    for (let i = 0; i < EMBER_COUNT; i++) {
+      embers.push({
+        x: Math.random() * W,
+        y: H + Math.random() * H,
+        r: Math.random() * 1.6 + 0.5,
+        vy: -(Math.random() * 0.4 + 0.15),
+        vx: (Math.random() - 0.5) * 0.3,
+        phase: Math.random() * Math.PI * 2,
+        twinkle: Math.random() * 1.5 + 0.8,
+        color: Math.random() < 0.5 ? '255,190,100' : '255,150,130',
+      });
+    }
+  }
+  initParticles();
+
+  function drawParticlesEmpty() {
+    pctx.clearRect(0, 0, W, H);
+  }
+
+  function drawParticlesConverge(progress) {
+    const t = 1 - Math.pow(1 - progress, 3);
+    pctx.fillStyle = 'rgba(8,8,28,0.20)';
+    pctx.fillRect(0, 0, W, H);
+
+    // Growing central glow as particles gather
+    if (progress > 0.3) {
+      const glowAlpha = (progress - 0.3) / 0.7 * 0.1;
+      const glowGrad = pctx.createRadialGradient(cx, cy, heartScale * 3, cx, cy, heartScale * 25);
+      glowGrad.addColorStop(0, `rgba(255, 130, 100, ${glowAlpha})`);
+      glowGrad.addColorStop(0.5, `rgba(255, 90, 80, ${glowAlpha * 0.4})`);
+      glowGrad.addColorStop(1, 'transparent');
+      pctx.fillStyle = glowGrad;
+      pctx.fillRect(0, 0, W, H);
+    }
+
+    for (const p of particles) {
+      p.x = p.sx + (p.hx - p.sx) * t;
+      p.y = p.sy + (p.hy - p.sy) * t;
+      pctx.beginPath();
+      pctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
+      pctx.fillStyle = p.color;
+      pctx.fill();
+      pctx.beginPath();
+      pctx.arc(p.x, p.y, p.r * 3, 0, Math.PI * 2);
+      pctx.fillStyle = p.glowColor;
+      pctx.fill();
+    }
+  }
+
+  // Heartbeat: double-beat then pause, ~0.85s cycle
+  function heartbeatScale(sec) {
+    const cycle = sec % 0.85;
+    if (cycle < 0.12) return 1 + Math.sin(cycle / 0.12 * Math.PI) * 0.04;
+    if (cycle < 0.24) return 1 + Math.sin((cycle - 0.12) / 0.12 * Math.PI) * 0.03;
+    return 1;
+  }
+
+  function drawFireflies(sec) {
+    pctx.fillStyle = 'rgba(8,8,28,0.13)';
+    pctx.fillRect(0, 0, W, H);
+
+    // Central warm glow (pulses with heartbeat)
+    const beat = heartbeatScale(sec);
+    const pulseGlow = 0.06 + (beat - 1) * 1.5;
+    const glowGrad = pctx.createRadialGradient(cx, cy, heartScale * 5, cx, cy, heartScale * 30);
+    glowGrad.addColorStop(0, `rgba(255, 120, 100, ${pulseGlow})`);
+    glowGrad.addColorStop(0.5, `rgba(255, 80, 80, ${pulseGlow * 0.35})`);
+    glowGrad.addColorStop(1, 'transparent');
+    pctx.fillStyle = glowGrad;
+    pctx.fillRect(0, 0, W, H);
+
+    // Heart particles with pulse
+    const s = heartbeatScale(sec);
+    for (const p of particles) {
+      const px = cx + (p.hx - cx) * s;
+      const py = cy + (p.hy - cy) * s;
+      pctx.globalAlpha = 0.6;
+      pctx.beginPath();
+      pctx.arc(px, py, p.r * 0.7, 0, Math.PI * 2);
+      pctx.fillStyle = p.color;
+      pctx.fill();
+      pctx.globalAlpha = 0.22;
+      pctx.beginPath();
+      pctx.arc(px, py, p.r * 2, 0, Math.PI * 2);
+      pctx.fillStyle = p.glowColor;
+      pctx.fill();
+    }
+    pctx.globalAlpha = 1;
+
+    // Burst particles
+    for (let i = burstParticles.length - 1; i >= 0; i--) {
+      const bp = burstParticles[i];
+      bp.x += bp.vx;
+      bp.y += bp.vy;
+      bp.vy += 0.03;
+      bp.life -= 0.018;
+      if (bp.life <= 0) { burstParticles.splice(i, 1); continue; }
+      const alpha = bp.life;
+      pctx.beginPath();
+      pctx.arc(bp.x, bp.y, bp.r * alpha, 0, Math.PI * 2);
+      pctx.fillStyle = `rgba(${bp.color},${alpha})`;
+      pctx.fill();
+      pctx.beginPath();
+      pctx.arc(bp.x, bp.y, bp.r * 2.5 * alpha, 0, Math.PI * 2);
+      pctx.fillStyle = `rgba(${bp.color},${alpha * 0.25})`;
+      pctx.fill();
+    }
+
+    // Fireflies
+    for (const f of fireflies) {
+      f.x = f.bx + Math.sin(sec * f.speedX + f.phase) * f.ampX;
+      f.y = f.by + Math.cos(sec * f.speedY + f.phase + 1.3) * f.ampY;
+      const alpha = 0.3 + 0.5 * (0.5 + 0.5 * Math.sin(sec * f.alphaSpeed + f.alphaPhase));
+
+      pctx.beginPath();
+      pctx.arc(f.x, f.y, f.r, 0, Math.PI * 2);
+      pctx.fillStyle = `rgba(${f.color},${alpha})`;
+      pctx.fill();
+
+      pctx.beginPath();
+      pctx.arc(f.x, f.y, f.r * 3.5, 0, Math.PI * 2);
+      pctx.fillStyle = `rgba(${f.color},${alpha * 0.18})`;
+      pctx.fill();
+    }
+
+    // Heart surface sparkles
+    for (const sp of sparkles) {
+      sp.nextAt -= 0.016;
+      if (sp.nextAt <= 0 && sp.life <= 0) {
+        sp.life = sp.maxLife;
+      }
+      if (sp.life > 0) {
+        sp.life -= 0.016;
+        const hp = heartBase[sp.idx];
+        const sx = cx + hp.x * heartScale * s;
+        const sy = cy + hp.y * heartScale * s;
+        const alpha = Math.min(1, sp.life / sp.maxLife);
+        pctx.beginPath();
+        pctx.arc(sx, sy, sp.r * alpha * 1.5, 0, Math.PI * 2);
+        pctx.fillStyle = `rgba(255,255,240,${alpha})`;
+        pctx.fill();
+        pctx.beginPath();
+        pctx.arc(sx, sy, sp.r * alpha * 4, 0, Math.PI * 2);
+        pctx.fillStyle = `rgba(255,220,180,${alpha * 0.3})`;
+        pctx.fill();
+        if (sp.life <= 0) sp.nextAt = Math.random() * 3 + 0.5;
+      }
+    }
+
+    // Rising embers
+    for (const e of embers) {
+      e.y += e.vy;
+      e.x += e.vx + Math.sin(sec * e.twinkle + e.phase) * 0.2;
+      if (e.y < -20) { e.y = H + 20 + Math.random() * 40; e.x = Math.random() * W; }
+      if (e.y > H + 40) { e.y = -20; e.x = Math.random() * W; }
+      // Only draw if visible
+      if (e.y < H + 20) {
+        const alpha = Math.min(1, e.y / 80) * (1 - Math.max(0, (e.y - H + 100) / 100)) * 0.7;
+        const twinkle = 0.5 + 0.5 * Math.sin(sec * e.twinkle + e.phase);
+        const a = Math.max(0.04, alpha * (0.6 + 0.4 * twinkle));
+        pctx.beginPath();
+        pctx.arc(e.x, e.y, e.r, 0, Math.PI * 2);
+        pctx.fillStyle = `rgba(${e.color},${a})`;
+        pctx.fill();
+        pctx.beginPath();
+        pctx.arc(e.x, e.y, e.r * 2.5, 0, Math.PI * 2);
+        pctx.fillStyle = `rgba(${e.color},${a * 0.15})`;
+        pctx.fill();
+      }
+    }
+  }
+
+  // ── Typewriter ─────────────────────────────
+  let lineIdx = 0, charIdx = 0, lastCharTs = 0;
+  let typedFull = [false, false, false];
+
+  function resetTypewriter() {
+    lineIdx = 0; charIdx = 0; lastCharTs = 0;
+    typedFull = [false, false, false];
+    lineEls.forEach(el => { el.textContent = ''; el.classList.add('cursor'); el.classList.remove('done'); });
+    lineEls[0].classList.add('cursor');
+    heartEl.classList.remove('show', 'pulse');
+    heartEl.style.transform = 'scale(0.3)';
+    heartEl.style.opacity = '0';
+    typewriter.classList.remove('fading');
+    typewriter.style.opacity = '1';
+    typewriter.style.transform = '';
+    replayHint.classList.remove('visible');
+  }
+
+  function typeChar(ts) {
+    if (lineIdx >= LINES.length) return 'all_typed';
+    if (ts - lastCharTs < TYPE_SPEED) return 'typing';
+    lastCharTs = ts;
+
+    const line = LINES[lineIdx];
+    if (charIdx < line.length) {
+      lineEls[lineIdx].textContent = line.slice(0, charIdx + 1);
+      charIdx++;
+      return 'typing';
+    }
+
+    if (!typedFull[lineIdx]) {
+      typedFull[lineIdx] = true;
+      lineEls[lineIdx].classList.remove('cursor');
+      lineEls[lineIdx].classList.add('done');
+      charIdx = 0;
+      lastCharTs = ts + LINE_PAUSE - TYPE_SPEED;
+      lineIdx++;
+      if (lineIdx < LINES.length) {
+        lineEls[lineIdx].classList.add('cursor');
+      }
+      if (lineIdx >= LINES.length) return 'all_typed';
+    }
+    return 'typing';
+  }
+
+  // ── Main loop ──────────────────────────────
+  function loop(ts) {
+    requestAnimationFrame(loop);
+    const sec = ts * 0.001;
+
+    // Periodic shooting star spawn
+    if (sec - lastShootingSec > 3 + Math.random() * 6) {
+      spawnShootingStar();
+      lastShootingSec = sec;
+    }
+
+    drawStars(sec);
+
+    switch (state) {
+      case State.TYPING: {
+        const result = typeChar(ts);
+        if (result === 'all_typed') {
+          stateStart = ts;
+          state = State.HEART_PULSE;
+        }
+        drawParticlesEmpty();
+        break;
+      }
+      case State.HEART_PULSE: {
+        const elapsed = ts - stateStart;
+        if (elapsed > AFTER_TEXT_PAUSE && !heartEl.classList.contains('show')) {
+          heartEl.classList.add('show');
+          heartEl.style.transform = 'scale(1)';
+          heartEl.style.opacity = '1';
+        }
+        if (elapsed > AFTER_TEXT_PAUSE + 300 && !heartEl.classList.contains('pulse')) {
+          heartEl.classList.add('pulse');
+        }
+        if (elapsed > AFTER_TEXT_PAUSE + PULSE_DURATION + 200) {
+          state = State.TEXT_FADE;
+          stateStart = ts;
+        }
+        drawParticlesEmpty();
+        break;
+      }
+      case State.TEXT_FADE: {
+        const elapsed = ts - stateStart;
+        if (elapsed < 50) {
+          typewriter.classList.add('fading');
+        }
+        if (elapsed > FADE_DURATION) {
+          typewriter.style.opacity = '0';
+          state = State.CONVERGE;
+          stateStart = ts;
+        }
+        drawParticlesEmpty();
+        break;
+      }
+      case State.CONVERGE: {
+        const elapsed = ts - stateStart;
+        const activeTime = Math.max(0, elapsed - CONVERGE_PAUSE);
+        const convergeProgress = Math.min(1, activeTime / CONVERGE_DURATION);
+        drawParticlesConverge(convergeProgress);
+        if (convergeProgress >= 1) {
+          for (const p of particles) { p.x = p.hx; p.y = p.hy; }
+          // Spawn burst
+          for (let i = 0; i < 40; i++) {
+            const a = Math.random() * Math.PI * 2;
+            const sp = Math.random() * 4 + 2;
+            burstParticles.push({
+              x: cx, y: cy,
+              vx: Math.cos(a) * sp,
+              vy: Math.sin(a) * sp,
+              r: Math.random() * 2 + 0.8,
+              life: 1,
+              color: Math.random() < 0.5 ? '255,200,120' : '255,140,160',
+            });
+          }
+          state = State.FIREFLY;
+          stateStart = ts;
+          replayHint.classList.add('visible');
+        }
+        break;
+      }
+      case State.FIREFLY: {
+        drawFireflies(sec);
+        break;
+      }
+    }
+  }
+
+  // ── Replay ─────────────────────────────────
+  function replay() {
+    resize();
+    resetTypewriter();
+    shootingStars = [];
+    burstParticles = [];
+    lastShootingSec = performance.now() * 0.001;
+    initStars();
+    initParticles();
+    state = State.TYPING;
+    stateStart = 0;
+  }
+
+  document.addEventListener('click', () => {
+    if (state === State.FIREFLY || state === State.CONVERGE) replay();
+  });
+  document.addEventListener('touchstart', (e) => {
+    if (state === State.FIREFLY || state === State.CONVERGE) {
+      e.preventDefault();
+      replay();
+    }
+  }, { passive: false });
+
+  // ── Start ──────────────────────────────────
+  resetTypewriter();
+  requestAnimationFrame(loop);
+})();
+</script>
+</body>
+</html>
